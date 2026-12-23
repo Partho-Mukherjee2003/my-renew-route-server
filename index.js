@@ -1636,6 +1636,253 @@ app.get(
     }
   },
 );
+
+// ---------- recycling center model ----------
+const recyclingCenterSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, unique: true, trim: true },
+    address: { type: String, default: "" },
+    areaName: { type: String, default: "" },
+    isActive: { type: Boolean, default: true },
+  },
+  { timestamps: true },
+);
+
+const RecyclingCenter =
+  mongoose.models.RecyclingCenter ||
+  mongoose.model("RecyclingCenter", recyclingCenterSchema);
+
+const seedRecyclingCenters = [
+  { name: "Mirpur Recycling Hub", address: "Mirpur 10, Dhaka", areaName: "Mirpur" },
+  { name: "Uttara Green Center", address: "Sector 7, Uttara, Dhaka", areaName: "Uttara" },
+  { name: "Dhanmondi Eco Plant", address: "Road 27, Dhanmondi, Dhaka", areaName: "Dhanmondi" },
+  { name: "Jatrabari Recycling Yard", address: "Jatrabari, Dhaka", areaName: "Jatrabari" },
+  { name: "Badda Resource Center", address: "Badda, Dhaka", areaName: "Badda" },
+];
+
+app.get("/api/seed/recycling-centers", async (req, res) => {
+  try {
+    for (const center of seedRecyclingCenters) {
+      await RecyclingCenter.updateOne(
+        { name: center.name },
+        { $set: { ...center, isActive: true } },
+        { upsert: true },
+      );
+    }
+    res.send({ message: `${seedRecyclingCenters.length} recycling centers seeded` });
+  } catch (error) {
+    res.status(500).send({ message: "Seed failed", error: error.message });
+  }
+});
+
+app.get("/api/recycling-centers", verifyToken, async (req, res) => {
+  try {
+    const centers = await RecyclingCenter.find({ isActive: true }).sort({
+      createdAt: 1,
+    });
+    res.send(centers);
+  } catch (error) {
+    res.status(500).send({ message: "Failed to load recycling centers" });
+  }
+});
+
+// admin recycling centers
+app.get(
+  "/api/admin/recycling-centers",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      res.send(await RecyclingCenter.find().sort({ createdAt: 1 }));
+    } catch (error) {
+      res.status(500).send({ message: "Failed to load recycling centers" });
+    }
+  },
+);
+
+app.post(
+  "/api/admin/recycling-centers",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const { name, address, areaName, isActive } = req.body;
+      if (!name) return res.status(400).send({ message: "Name is required" });
+      const exists = await RecyclingCenter.findOne({ name: name.trim() });
+      if (exists) {
+        return res
+          .status(400)
+          .send({ message: "A center with this name already exists" });
+      }
+      const center = await RecyclingCenter.create({
+        name: name.trim(),
+        address: address || "",
+        areaName: areaName || "",
+        isActive: isActive !== false,
+      });
+      res.status(201).send(center);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to create recycling center" });
+    }
+  },
+);
+
+app.patch(
+  "/api/admin/recycling-centers/:id",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const { name, address, areaName, isActive } = req.body;
+      const center = await RecyclingCenter.findByIdAndUpdate(
+        req.params.id,
+        {
+          ...(name && { name: name.trim() }),
+          ...(address !== undefined && { address }),
+          ...(areaName !== undefined && { areaName }),
+          ...(isActive !== undefined && { isActive }),
+        },
+        { new: true, runValidators: true },
+      );
+      if (!center) return res.status(404).send({ message: "Center not found" });
+      res.send(center);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to update recycling center" });
+    }
+  },
+);
+
+app.delete(
+  "/api/admin/recycling-centers/:id",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const center = await RecyclingCenter.findByIdAndDelete(req.params.id);
+      if (!center) return res.status(404).send({ message: "Center not found" });
+      res.send({ message: "Recycling center deleted" });
+    } catch (error) {
+      res.status(500).send({ message: "Failed to delete recycling center" });
+    }
+  },
+);
+
+// ---------- operator recycling routes ----------
+// paid requests waiting for recycling (operator)
+app.get(
+  "/api/operator/recycling",
+  verifyToken,
+  requireOperator,
+  async (req, res) => {
+    try {
+      const requests = await CollectionRequest.find({
+        operatorId: req.user.id,
+        status: { $in: ["PAID", "COMPLETED"] },
+      }).sort({ createdAt: -1 });
+      res.send(requests);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to load recycling requests" });
+    }
+  },
+);
+
+// record recycling (operator)
+app.patch(
+  "/api/operator/requests/:id/recycling",
+  verifyToken,
+  requireOperator,
+  async (req, res) => {
+    try {
+      const { items, recyclingCenterId, processingNotes } = req.body;
+      if (!items || items.length === 0) {
+        return res
+          .status(400)
+          .send({ message: "Enter recycling weight for every category" });
+      }
+
+      const request = await CollectionRequest.findOne({
+        _id: req.params.id,
+        operatorId: req.user.id,
+      });
+      if (!request) return res.status(404).send({ message: "Request not found" });
+      if (request.status !== "PAID") {
+        return res
+          .status(400)
+          .send({ message: "Only paid requests can be recycled" });
+      }
+
+      for (const requestItem of request.items) {
+        const record = items.find(
+          (item) => item.itemId === requestItem._id.toString(),
+        );
+        const recyclableKg = Number(record?.recyclableKg);
+        const nonRecyclableKg = Number(record?.nonRecyclableKg);
+
+        if (
+          Number.isNaN(recyclableKg) ||
+          Number.isNaN(nonRecyclableKg) ||
+          recyclableKg < 0 ||
+          nonRecyclableKg < 0
+        ) {
+          return res.status(400).send({
+            message: `Enter valid recycling weight for ${requestItem.categoryName}`,
+          });
+        }
+
+        const total = recyclableKg + nonRecyclableKg;
+        if (Math.abs(total - (requestItem.actualKg || 0)) > 0.01) {
+          return res.status(400).send({
+            message: `${requestItem.categoryName}: recyclable + non-recyclable must equal ${requestItem.actualKg} kg`,
+          });
+        }
+
+        requestItem.recyclableKg = recyclableKg;
+        requestItem.nonRecyclableKg = nonRecyclableKg;
+        requestItem.recyclingStatus = "PROCESSED";
+      }
+
+      if (recyclingCenterId) {
+        const center = await RecyclingCenter.findOne({
+          _id: recyclingCenterId,
+          isActive: true,
+        });
+        if (!center) {
+          return res
+            .status(400)
+            .send({ message: "Selected recycling center is not available" });
+        }
+        request.recyclingCenterId = center._id.toString();
+        request.recyclingCenterName = center.name;
+      }
+
+      request.processingNotes = processingNotes || "";
+      request.status = "COMPLETED";
+      request.timeline.push({
+        status: "COMPLETED",
+        note: "Waste recycled and request completed",
+      });
+      await request.save();
+
+      await notify(
+        request.customerId,
+        "Recycling completed",
+        `Your waste for ${request.requestNumber} has been recycled. Thank you for keeping the city clean!`,
+        request._id.toString(),
+      );
+      await notifyAdmins(
+        "Recycling completed",
+        `Request ${request.requestNumber} recycling is complete.`,
+        request._id.toString(),
+      );
+
+      res.send(request);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to record recycling" });
+    }
+  },
+);
+
+
 //  END OF ROUTES
 app.listen(port, () => {
   console.log(`RenewRoute server running on port ${port}`);
