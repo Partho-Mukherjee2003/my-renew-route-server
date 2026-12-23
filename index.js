@@ -2105,6 +2105,108 @@ app.patch("/api/profile", verifyToken, async (req, res) => {
   }
 });
 
+//
+// ---------- AI assistant ----------
+app.post("/api/ai/chat", verifyToken, async (req, res) => {
+  try {
+    const { message, history } = req.body;
+    if (!message || !message.trim()) {
+      return res.status(400).send({ message: "Write a message first" });
+    }
+    if (!process.env.GEMINI_API_KEY) {
+      return res
+        .status(500)
+        .send({ message: "AI assistant is not configured yet" });
+    }
+
+    const categories = await Category.find({ isActive: true }).sort({
+      createdAt: 1,
+    });
+    const categoryInfo = categories
+      .map(
+        (c) =>
+          `- ${c.name}: ৳${c.pricePerKg}/kg. ${c.description} Accepted: ${c.acceptedExamples.join(", ")}`,
+      )
+      .join("\n");
+
+    const systemInstruction = `You are the RenewRoute Assistant, a friendly waste-management helper for RenewRoute, a smart waste collection and recycling platform in Dhaka, Bangladesh.
+
+RenewRoute waste categories and prices:
+${categoryInfo}
+
+How RenewRoute works:
+1. Customer requests a pickup from the dashboard and chooses waste categories with estimated weight.
+2. Admin approves the request and assigns an operator.
+3. The operator confirms the pickup date and time, then collects the waste and records the actual weight.
+4. The final amount is calculated from actual weight multiplied by the price per kilogram.
+5. Customer pays online through SSLCommerz.
+6. The operator records recyclable and non-recyclable weight, and the request is completed.
+
+Your job:
+- Explain waste categories and suggest the right category for an item.
+- Explain how plastic, paper, glass, metal, e-waste and organic waste are recycled.
+- Explain accepted waste, the request process and the collection process.
+- Give practical waste-reduction and home sorting tips.
+- Answer general recycling and environment questions.
+
+Rules:
+- Keep answers short, simple and friendly. Use bullet points when helpful.
+- Reply in the same language the user writes in (English or Bengali).
+- Never invent collection records, payment information, request status or platform statistics. If asked about personal records, tell the user to check their dashboard.
+- If a question is not about waste, recycling or RenewRoute, politely say you can only help with waste and recycling topics.
+- Write plain text only. Never use markdown symbols like ** or #.`;
+
+    const contents = [];
+    if (Array.isArray(history)) {
+      for (const item of history.slice(-10)) {
+        if (item?.role && item?.text) {
+          contents.push({
+            role: item.role === "assistant" ? "model" : "user",
+            parts: [{ text: String(item.text) }],
+          });
+        }
+      }
+    }
+    contents.push({ role: "user", parts: [{ text: message.trim() }] });
+
+    const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const geminiRes = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": process.env.GEMINI_API_KEY,
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          contents,
+        }),
+      },
+    );
+
+    const data = await geminiRes.json();
+    if (!geminiRes.ok) {
+      console.error("Gemini error:", data);
+      return res
+        .status(502)
+        .send({ message: "AI assistant is busy. Please try again." });
+    }
+
+    const reply =
+      data.candidates?.[0]?.content?.parts
+        ?.map((part) => part.text || "")
+        .join("")
+        .trim() || "Sorry, I could not answer that. Please try again.";
+
+    res.send({ reply });
+  } catch (error) {
+    console.error("AI chat error:", error);
+    res.status(500).send({ message: "AI assistant failed. Please try again." });
+  }
+});
+
+
 
 //  END OF ROUTES
 app.listen(port, () => {
