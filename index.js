@@ -957,6 +957,173 @@ app.patch("/api/notifications/:id/read", verifyToken, async (req, res) => {
   }
 });
 
+// ---------- admin request routes ----------
+// get all requests (admin)
+app.get("/api/admin/requests", verifyToken, requireAdmin, async (req, res) => {
+  try {
+    const { search = "", status = "", paymentStatus = "" } = req.query;
+    const query = {};
+    if (status) query.status = status;
+    if (paymentStatus) query.paymentStatus = paymentStatus;
+    if (search) {
+      query.$or = [
+        { requestNumber: { $regex: search, $options: "i" } },
+        { customerName: { $regex: search, $options: "i" } },
+      ];
+    }
+    const requests = await CollectionRequest.find(query).sort({
+      createdAt: -1,
+    });
+    res.send(requests);
+  } catch (error) {
+    res.status(500).send({ message: "Failed to load requests" });
+  }
+});
+
+// get one request (admin)
+app.get(
+  "/api/admin/requests/:id",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const request = await CollectionRequest.findById(req.params.id);
+      if (!request) return res.status(404).send({ message: "Request not found" });
+      res.send(request);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to load request" });
+    }
+  },
+);
+
+// approve and assign operator / reassign (admin)
+app.patch(
+  "/api/admin/requests/:id/approve",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const { operatorId } = req.body;
+      if (!operatorId) {
+        return res.status(400).send({ message: "Select an operator" });
+      }
+
+      const request = await CollectionRequest.findById(req.params.id);
+      if (!request) return res.status(404).send({ message: "Request not found" });
+
+      if (!["REQUESTED", "APPROVED", "SCHEDULED"].includes(request.status)) {
+        return res
+          .status(400)
+          .send({ message: "This request can no longer be assigned" });
+      }
+
+      const operator = await mongoose.connection.db.collection("user").findOne({
+        _id: new mongoose.Types.ObjectId(operatorId),
+        role: "operator",
+      });
+      if (!operator) return res.status(404).send({ message: "Operator not found" });
+      if (operator.isActive === false) {
+        return res.status(400).send({ message: "This operator is deactivated" });
+      }
+
+      const isReassign =
+        request.operatorId && request.operatorId !== operatorId;
+      const oldOperatorId = request.operatorId;
+
+      request.operatorId = operatorId;
+      request.operatorName = operator.name;
+      if (request.status === "REQUESTED") {
+        request.status = "APPROVED";
+      }
+      request.timeline.push({
+        status: request.status,
+        note: isReassign
+          ? `Reassigned to operator ${operator.name}`
+          : `Approved and assigned to operator ${operator.name}`,
+      });
+      await request.save();
+
+      await notify(
+        request.customerId,
+        "Request approved",
+        `Your request ${request.requestNumber} was approved. Operator ${operator.name} will collect your waste.`,
+        request._id.toString(),
+      );
+      await notify(
+        operatorId,
+        "New pickup assigned",
+        `Request ${request.requestNumber} in ${request.areaName} was assigned to you.`,
+        request._id.toString(),
+      );
+      if (isReassign && oldOperatorId) {
+        await notify(
+          oldOperatorId,
+          "Request reassigned",
+          `Request ${request.requestNumber} was reassigned to another operator.`,
+          request._id.toString(),
+        );
+      }
+
+      res.send(request);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to approve request" });
+    }
+  },
+);
+
+// reject request (admin)
+app.patch(
+  "/api/admin/requests/:id/reject",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const { reason } = req.body;
+      if (!reason || !reason.trim()) {
+        return res.status(400).send({ message: "Rejection reason is required" });
+      }
+
+      const request = await CollectionRequest.findById(req.params.id);
+      if (!request) return res.status(404).send({ message: "Request not found" });
+
+      if (
+        !["REQUESTED", "APPROVED", "SCHEDULED"].includes(request.status)
+      ) {
+        return res
+          .status(400)
+          .send({ message: "This request can no longer be rejected" });
+      }
+
+      request.status = "REJECTED";
+      request.rejectionReason = reason.trim();
+      request.timeline.push({
+        status: "REJECTED",
+        note: reason.trim(),
+      });
+      await request.save();
+
+      await notify(
+        request.customerId,
+        "Request rejected",
+        `Your request ${request.requestNumber} was rejected. Reason: ${reason.trim()}`,
+        request._id.toString(),
+      );
+      if (request.operatorId) {
+        await notify(
+          request.operatorId,
+          "Request rejected",
+          `Request ${request.requestNumber} was rejected by admin.`,
+          request._id.toString(),
+        );
+      }
+
+      res.send(request);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to reject request" });
+    }
+  },
+);
+
 //  END OF ROUTES
 app.listen(port, () => {
   console.log(`RenewRoute server running on port ${port}`);
