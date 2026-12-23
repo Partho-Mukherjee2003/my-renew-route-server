@@ -1883,6 +1883,182 @@ app.patch(
 );
 
 
+// admin dashboard stats with aggregation
+app.get("/api/admin/stats", verifyToken, requireAdmin, async (req, res) => {
+  try {
+    const db = mongoose.connection.db;
+    const users = await db.collection("user").find({}).toArray();
+    const requests = await CollectionRequest.find({}).sort({ createdAt: -1 });
+    const payments = await Payment.find({ status: "PAID" });
+
+    const totalWasteCollected = requests.reduce(
+      (total, r) =>
+        total + r.items.reduce((sum, i) => sum + (i.actualKg || 0), 0),
+      0,
+    );
+    const totalRecycled = requests.reduce(
+      (total, r) =>
+        total + r.items.reduce((sum, i) => sum + (i.recyclableKg || 0), 0),
+      0,
+    );
+    const totalNonRecycled = requests.reduce(
+      (total, r) =>
+        total + r.items.reduce((sum, i) => sum + (i.nonRecyclableKg || 0), 0),
+      0,
+    );
+
+    // aggregation: waste by category
+    const categoryStats = await CollectionRequest.aggregate([
+      { $unwind: "$items" },
+      {
+        $group: {
+          _id: "$items.categoryName",
+          totalKg: { $sum: { $ifNull: ["$items.actualKg", 0] } },
+          recyclableKg: { $sum: { $ifNull: ["$items.recyclableKg", 0] } },
+          nonRecyclableKg: {
+            $sum: { $ifNull: ["$items.nonRecyclableKg", 0] },
+          },
+          requests: { $sum: 1 },
+        },
+      },
+      { $sort: { totalKg: -1 } },
+    ]);
+
+    // aggregation: monthly requests
+    const monthlyRequests = await CollectionRequest.aggregate([
+      {
+        $group: {
+          _id: {
+            year: { $year: "$createdAt" },
+            month: { $month: "$createdAt" },
+          },
+          requests: { $sum: 1 },
+        },
+      },
+      { $sort: { "_id.year": 1, "_id.month": 1 } },
+    ]);
+
+    // aggregation: monthly revenue
+    const monthlyRevenue = await Payment.aggregate([
+      { $match: { status: "PAID" } },
+      {
+        $group: {
+          _id: {
+            year: { $year: "$createdAt" },
+            month: { $month: "$createdAt" },
+          },
+          revenue: { $sum: "$amount" },
+        },
+      },
+      { $sort: { "_id.year": 1, "_id.month": 1 } },
+    ]);
+
+    // aggregation: area-wise statistics
+    const areaStats = await CollectionRequest.aggregate([
+      {
+        $group: {
+          _id: "$areaName",
+          requests: { $sum: 1 },
+          revenue: { $sum: { $ifNull: ["$finalFee", 0] } },
+        },
+      },
+      { $sort: { requests: -1 } },
+    ]);
+
+    // aggregation: recycling center performance
+    const centerStats = await CollectionRequest.aggregate([
+      { $match: { recyclingCenterName: { $ne: "" } } },
+      { $unwind: "$items" },
+      {
+        $group: {
+          _id: "$recyclingCenterName",
+          recycledKg: { $sum: { $ifNull: ["$items.recyclableKg", 0] } },
+          nonRecyclableKg: {
+            $sum: { $ifNull: ["$items.nonRecyclableKg", 0] },
+          },
+        },
+      },
+      { $sort: { recycledKg: -1 } },
+    ]);
+
+    // aggregation: request status distribution
+    const statusStats = await CollectionRequest.aggregate([
+      { $group: { _id: "$status", count: { $sum: 1 } } },
+      { $sort: { count: -1 } },
+    ]);
+
+    res.send({
+      totalCustomers: users.filter((u) => u.role === "customer").length,
+      totalOperators: users.filter((u) => u.role === "operator").length,
+      totalRequests: requests.length,
+      pendingRequests: requests.filter((r) => r.status === "REQUESTED")
+        .length,
+      scheduledPickups: requests.filter((r) => r.status === "SCHEDULED")
+        .length,
+      completedRequests: requests.filter((r) => r.status === "COMPLETED")
+        .length,
+      totalWasteCollected,
+      totalRecycled,
+      totalNonRecycled,
+      totalRevenue: payments.reduce((sum, p) => sum + p.amount, 0),
+      categoryStats,
+      monthlyRequests,
+      monthlyRevenue,
+      areaStats,
+      centerStats,
+      statusStats,
+      recentRequests: requests.slice(0, 5),
+    });
+  } catch (error) {
+    res.status(500).send({ message: "Failed to load admin stats" });
+  }
+});
+
+// operator dashboard stats
+app.get(
+  "/api/operator/stats",
+  verifyToken,
+  requireOperator,
+  async (req, res) => {
+    try {
+      const requests = await CollectionRequest.find({
+        operatorId: req.user.id,
+      }).sort({ createdAt: -1 });
+
+      const categoryMap = {};
+      let totalCollectedKg = 0;
+      for (const request of requests) {
+        for (const item of request.items) {
+          totalCollectedKg += item.actualKg || 0;
+          categoryMap[item.categoryName] =
+            (categoryMap[item.categoryName] || 0) + (item.actualKg || 0);
+        }
+      }
+
+      res.send({
+        totalAssigned: requests.length,
+        newAssigned: requests.filter((r) => r.status === "APPROVED").length,
+        scheduled: requests.filter((r) => r.status === "SCHEDULED").length,
+        collected: requests.filter((r) =>
+          ["COLLECTED", "AWAITING_PAYMENT"].includes(r.status),
+        ).length,
+        completed: requests.filter((r) =>
+          ["PAID", "COMPLETED"].includes(r.status),
+        ).length,
+        totalCollectedKg,
+        categoryStats: Object.entries(categoryMap).map(([name, totalKg]) => ({
+          _id: name,
+          totalKg,
+        })),
+        recentRequests: requests.slice(0, 5),
+      });
+    } catch (error) {
+      res.status(500).send({ message: "Failed to load operator stats" });
+    }
+  },
+);
+
+
 //  END OF ROUTES
 app.listen(port, () => {
   console.log(`RenewRoute server running on port ${port}`);
