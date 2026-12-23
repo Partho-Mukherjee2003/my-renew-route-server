@@ -1584,7 +1584,58 @@ app.get(
   },
 );
 
+// customer dashboard stats
+app.get(
+  "/api/customer/stats",
+  verifyToken,
+  requireCustomer,
+  async (req, res) => {
+    try {
+      const requests = await CollectionRequest.find({
+        customerId: req.user.id,
+      }).sort({ createdAt: -1 });
 
+      const payments = await Payment.find({
+        customerId: req.user.id,
+        status: "PAID",
+      });
+
+      const totalWasteCollected = requests.reduce(
+        (total, request) =>
+          total +
+          request.items.reduce(
+            (sum, item) => sum + (item.actualKg || 0),
+            0,
+          ),
+        0,
+      );
+
+      const statusCounts = {};
+      for (const request of requests) {
+        statusCounts[request.status] =
+          (statusCounts[request.status] || 0) + 1;
+      }
+
+      res.send({
+        totalRequests: requests.length,
+        pendingRequests: requests.filter((r) =>
+          ["REQUESTED", "APPROVED"].includes(r.status),
+        ).length,
+        scheduledPickups: requests.filter((r) => r.status === "SCHEDULED")
+          .length,
+        completedCollections: requests.filter((r) =>
+          ["PAID", "COMPLETED"].includes(r.status),
+        ).length,
+        totalWasteCollected,
+        totalAmountPaid: payments.reduce((sum, p) => sum + p.amount, 0),
+        statusCounts,
+        recentRequests: requests.slice(0, 5),
+      });
+    } catch (error) {
+      res.status(500).send({ message: "Failed to load dashboard stats" });
+    }
+  },
+);
 //  END OF ROUTES
 app.listen(port, () => {
   console.log(`RenewRoute server running on port ${port}`);
