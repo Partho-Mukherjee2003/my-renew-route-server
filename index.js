@@ -2059,6 +2059,53 @@ app.get(
 );
 
 
+// profile routes (all roles)
+app.get("/api/profile", verifyToken, async (req, res) => {
+  try {
+    const db = mongoose.connection.db;
+    const user = await db
+      .collection("user")
+      .findOne({ _id: new mongoose.Types.ObjectId(req.user.id) });
+    if (!user) return res.status(404).send({ message: "User not found" });
+    res.send({
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      phone: user.phone || "",
+      image: user.image || "",
+      role: user.role || "customer",
+      createdAt: user.createdAt,
+    });
+  } catch (error) {
+    res.status(500).send({ message: "Failed to load profile" });
+  }
+});
+
+app.patch("/api/profile", verifyToken, async (req, res) => {
+  try {
+    const { name, phone, image } = req.body;
+    if (!name || !name.trim()) {
+      return res.status(400).send({ message: "Name is required" });
+    }
+    const db = mongoose.connection.db;
+    await db.collection("user").updateOne(
+      { _id: new mongoose.Types.ObjectId(req.user.id) },
+      {
+        $set: {
+          name: name.trim(),
+          phone: phone || "",
+          image: image || "",
+          updatedAt: new Date(),
+        },
+      },
+    );
+    res.send({ message: "Profile updated" });
+  } catch (error) {
+    res.status(500).send({ message: "Failed to update profile" });
+  }
+});
+
+
 //  END OF ROUTES
 app.listen(port, () => {
   console.log(`RenewRoute server running on port ${port}`);
