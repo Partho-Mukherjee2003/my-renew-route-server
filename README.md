@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0C45B0,100:7A3E26&height=220&section=header&text=RenewRoute%20Server&fontSize=52&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=Smart%20Waste%20Collection%20%26%20Recycling%20Platform&descAlignY=60&descSize=18" width="100%" alt="RenewRoute Server" />
+<img src="./banner.svg" width="100%" alt="RenewRoute Server" />
 
-<img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=21&duration=2800&pause=900&color=0C45B0&center=true&vCenter=true&width=700&lines=Role-based+REST+API+with+JWT+%2B+JWKS;Server-verified+SSLCommerz+payments;Strict+request+workflow+engine;Live+analytics+with+MongoDB+aggregation;Gemini+AI+assistant%2C+key+kept+server-side" alt="Key features" />
+<img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=21&duration=2800&pause=900&color=3B82F6&center=true&vCenter=true&width=700&lines=Role-based+REST+API+with+JWT+%2B+JWKS;Server-verified+SSLCommerz+payments;Strict+request+workflow+engine;Live+analytics+with+MongoDB+aggregation;Gemini+AI+assistant%2C+key+kept+server-side" alt="Key features" />
 
 <br/>
 
@@ -335,7 +335,5 @@ CSE student at ISTT, Dhaka, building toward becoming a software engineer.
 ⭐ **If you like this project, give it a star!**
 
 **RenewRoute**: waste today, resource tomorrow. ♻️
-
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:7A3E26,100:0C45B0&height=110&section=footer" width="100%" alt="" />
 
 </div>
