@@ -134,7 +134,7 @@ app.get("/api/categories", async (req, res) => {
     res.status(500).send({ message: "Failed to load categories" });
   }
 });
-
+//  END OF ROUTES
 app.listen(port, () => {
   console.log(`RenewRoute server running on port ${port}`);
 });
