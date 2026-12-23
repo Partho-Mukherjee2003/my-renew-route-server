@@ -2,16 +2,18 @@ import express from "express";
 import cors from "cors";
 import mongoose from "mongoose";
 import dotenv from "dotenv";
+import { createRemoteJWKSet, jwtVerify } from "jose";
 
 dotenv.config();
 
 const app = express();
 const port = process.env.PORT || 5000;
+const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
 
 // middleware
 app.use(
   cors({
-    origin: [process.env.CLIENT_URL, "http://localhost:3000"],
+    origin: [clientUrl, "http://localhost:3000"],
     credentials: true,
   }),
 );
@@ -22,6 +24,52 @@ mongoose
   .connect(process.env.MONGODB_URI, { dbName: "RenewRoute" })
   .then(() => console.log("MongoDB connected"))
   .catch((error) => console.log("MongoDB connection error:", error.message));
+
+// ---------- auth middleware ----------
+const JWKS = createRemoteJWKSet(new URL(`${clientUrl}/api/auth/jwks`));
+
+const verifyToken = async (req, res, next) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).send({ message: "Unauthorized access" });
+  }
+
+  const token = authHeader.split(" ")[1];
+
+  try {
+    const { payload } = await jwtVerify(token, JWKS);
+    const userId = payload.sub;
+
+    const user = await mongoose.connection.db
+      .collection("user")
+      .findOne({ _id: new mongoose.Types.ObjectId(userId) });
+
+    if (!user) {
+      return res.status(401).send({ message: "User not found" });
+    }
+    if (user.isActive === false) {
+      return res.status(403).send({ message: "Your account is deactivated" });
+    }
+
+    req.user = {
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      phone: user.phone,
+      role: user.role || "customer",
+    };
+    next();
+  } catch (error) {
+    return res.status(401).send({ message: "Invalid or expired token" });
+  }
+};
+
+const requireAdmin = (req, res, next) => {
+  if (req.user.role !== "admin") {
+    return res.status(403).send({ message: "Admin access only" });
+  }
+  next();
+};
 
 // ---------- models ----------
 const categorySchema = new mongoose.Schema(
@@ -123,7 +171,7 @@ app.get("/api/seed/categories", async (req, res) => {
   }
 });
 
-// get active categories
+// get active categories (public)
 app.get("/api/categories", async (req, res) => {
   try {
     const categories = await Category.find({ isActive: true }).sort({
@@ -134,6 +182,140 @@ app.get("/api/categories", async (req, res) => {
     res.status(500).send({ message: "Failed to load categories" });
   }
 });
+
+// ---------- admin category routes ----------
+// get all categories (admin)
+app.get(
+  "/api/admin/categories",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const categories = await Category.find().sort({ createdAt: 1 });
+      res.send(categories);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to load categories" });
+    }
+  },
+);
+
+// create category (admin)
+app.post(
+  "/api/admin/categories",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const {
+        name,
+        description,
+        image,
+        pricePerKg,
+        acceptedExamples,
+        isActive,
+      } = req.body;
+
+      if (!name || !description || !image || pricePerKg === undefined) {
+        return res.status(400).send({ message: "All fields are required" });
+      }
+      if (Number(pricePerKg) < 0) {
+        return res.status(400).send({ message: "Price cannot be negative" });
+      }
+
+      const exists = await Category.findOne({ name: name.trim() });
+      if (exists) {
+        return res
+          .status(400)
+          .send({ message: "A category with this name already exists" });
+      }
+
+      const category = await Category.create({
+        name: name.trim(),
+        description,
+        image,
+        pricePerKg: Number(pricePerKg),
+        acceptedExamples: acceptedExamples || [],
+        isActive: isActive !== false,
+      });
+      res.status(201).send(category);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to create category" });
+    }
+  },
+);
+
+// update category (admin)
+app.patch(
+  "/api/admin/categories/:id",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const {
+        name,
+        description,
+        image,
+        pricePerKg,
+        acceptedExamples,
+        isActive,
+      } = req.body;
+
+      if (pricePerKg !== undefined && Number(pricePerKg) < 0) {
+        return res.status(400).send({ message: "Price cannot be negative" });
+      }
+
+      if (name) {
+        const exists = await Category.findOne({
+          name: name.trim(),
+          _id: { $ne: req.params.id },
+        });
+        if (exists) {
+          return res
+            .status(400)
+            .send({ message: "A category with this name already exists" });
+        }
+      }
+
+      const category = await Category.findByIdAndUpdate(
+        req.params.id,
+        {
+          ...(name && { name: name.trim() }),
+          ...(description && { description }),
+          ...(image && { image }),
+          ...(pricePerKg !== undefined && { pricePerKg: Number(pricePerKg) }),
+          ...(acceptedExamples && { acceptedExamples }),
+          ...(isActive !== undefined && { isActive }),
+        },
+        { new: true, runValidators: true },
+      );
+
+      if (!category) {
+        return res.status(404).send({ message: "Category not found" });
+      }
+      res.send(category);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to update category" });
+    }
+  },
+);
+
+// delete category (admin)
+app.delete(
+  "/api/admin/categories/:id",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const category = await Category.findByIdAndDelete(req.params.id);
+      if (!category) {
+        return res.status(404).send({ message: "Category not found" });
+      }
+      res.send({ message: "Category deleted" });
+    } catch (error) {
+      res.status(500).send({ message: "Failed to delete category" });
+    }
+  },
+);
 //  END OF ROUTES
 app.listen(port, () => {
   console.log(`RenewRoute server running on port ${port}`);
