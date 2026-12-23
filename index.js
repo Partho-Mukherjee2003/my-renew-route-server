@@ -204,7 +204,7 @@ app.get("/api/seed/categories", async (req, res) => {
     for (const category of seedCategories) {
       await Category.updateOne(
         { name: category.name },
-        { $set: category },
+        { $set: { ...category, isActive: true } },
         { upsert: true },
       );
     }
@@ -232,7 +232,7 @@ app.get("/api/seed/areas", async (req, res) => {
     for (const area of seedAreas) {
       await ServiceArea.updateOne(
         { name: area.name },
-        { $set: area },
+        { $set: { ...area, isActive: true } },
         { upsert: true },
       );
     }
@@ -507,54 +507,61 @@ app.get("/api/admin/operators", verifyToken, requireAdmin, async (req, res) => {
 });
 
 // create operator (admin)
-app.post("/api/admin/operators", verifyToken, requireAdmin, async (req, res) => {
-  try {
-    const { name, email, phone, password } = req.body;
-    if (!name || !email || !phone || !password) {
-      return res.status(400).send({ message: "All fields are required" });
-    }
-    if (password.length < 8) {
-      return res
-        .status(400)
-        .send({ message: "Password must be at least 8 characters" });
-    }
+app.post(
+  "/api/admin/operators",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const { name, email, phone, password } = req.body;
+      if (!name || !email || !phone || !password) {
+        return res.status(400).send({ message: "All fields are required" });
+      }
+      if (password.length < 8) {
+        return res
+          .status(400)
+          .send({ message: "Password must be at least 8 characters" });
+      }
 
-    const exists = await mongoose.connection.db
-      .collection("user")
-      .findOne({ email: email.trim().toLowerCase() });
-    if (exists) {
-      return res
-        .status(400)
-        .send({ message: "An account with this email already exists" });
+      const exists = await mongoose.connection.db
+        .collection("user")
+        .findOne({ email: email.trim().toLowerCase() });
+      if (exists) {
+        return res
+          .status(400)
+          .send({ message: "An account with this email already exists" });
+      }
+
+      const signUpRes = await fetch(`${clientUrl}/api/auth/sign-up/email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: name.trim(),
+          email: email.trim().toLowerCase(),
+          password,
+          phone: phone.trim(),
+        }),
+      });
+      const signUpData = await signUpRes.json();
+      if (!signUpRes.ok) {
+        return res
+          .status(400)
+          .send({ message: signUpData.message || "Failed to create operator" });
+      }
+
+      await mongoose.connection.db
+        .collection("user")
+        .updateOne(
+          { email: email.trim().toLowerCase() },
+          { $set: { role: "operator", phone: phone.trim(), isActive: true } },
+        );
+
+      res.status(201).send({ message: "Operator created successfully" });
+    } catch (error) {
+      res.status(500).send({ message: "Failed to create operator" });
     }
-
-    const signUpRes = await fetch(`${clientUrl}/api/auth/sign-up/email`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: name.trim(),
-        email: email.trim().toLowerCase(),
-        password,
-        phone: phone.trim(),
-      }),
-    });
-    const signUpData = await signUpRes.json();
-    if (!signUpRes.ok) {
-      return res
-        .status(400)
-        .send({ message: signUpData.message || "Failed to create operator" });
-    }
-
-    await mongoose.connection.db.collection("user").updateOne(
-      { email: email.trim().toLowerCase() },
-      { $set: { role: "operator", phone: phone.trim(), isActive: true } },
-    );
-
-    res.status(201).send({ message: "Operator created successfully" });
-  } catch (error) {
-    res.status(500).send({ message: "Failed to create operator" });
-  }
-});
+  },
+);
 
 // update operator (admin)
 app.patch(
@@ -613,6 +620,342 @@ app.delete(
     }
   },
 );
+
+// ---------- collection request model ----------
+const requestItemSchema = new mongoose.Schema(
+  {
+    categoryId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    categoryName: { type: String, required: true },
+    categoryImage: { type: String, default: "" },
+    pricePerKg: { type: Number, required: true, min: 0 },
+    estimatedKg: { type: Number, required: true, min: 0 },
+    actualKg: { type: Number, default: null },
+    recyclableKg: { type: Number, default: null },
+    nonRecyclableKg: { type: Number, default: null },
+    description: { type: String, default: "" },
+    image: { type: String, default: "" },
+    recyclingStatus: {
+      type: String,
+      enum: ["PENDING", "PROCESSED"],
+      default: "PENDING",
+    },
+  },
+  { _id: true },
+);
+
+const collectionRequestSchema = new mongoose.Schema(
+  {
+    requestNumber: { type: String, required: true, unique: true },
+    customerId: { type: String, required: true, index: true },
+    customerName: { type: String, required: true },
+    customerEmail: { type: String, required: true },
+    customerPhone: { type: String, default: "" },
+    items: { type: [requestItemSchema], required: true },
+    pickupAddress: { type: String, required: true },
+    areaId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    areaName: { type: String, required: true },
+    preferredDate: { type: Date, required: true },
+    preferredTimeSlot: { type: String, required: true },
+    instructions: { type: String, default: "" },
+    status: {
+      type: String,
+      enum: [
+        "REQUESTED",
+        "APPROVED",
+        "SCHEDULED",
+        "COLLECTED",
+        "AWAITING_PAYMENT",
+        "PAID",
+        "COMPLETED",
+        "REJECTED",
+        "CANCELLED",
+      ],
+      default: "REQUESTED",
+      index: true,
+    },
+    paymentStatus: {
+      type: String,
+      enum: ["UNPAID", "PENDING", "PAID", "FAILED"],
+      default: "UNPAID",
+    },
+    estimatedFee: { type: Number, required: true, min: 0 },
+    finalFee: { type: Number, default: null },
+    operatorId: { type: String, default: null, index: true },
+    operatorName: { type: String, default: "" },
+    scheduledDate: { type: Date, default: null },
+    scheduledTimeSlot: { type: String, default: "" },
+    collectedAt: { type: Date, default: null },
+    collectionProofImage: { type: String, default: "" },
+    operatorNotes: { type: String, default: "" },
+    rejectionReason: { type: String, default: "" },
+    recyclingCenterId: { type: String, default: null },
+    recyclingCenterName: { type: String, default: "" },
+    processingNotes: { type: String, default: "" },
+    timeline: [
+      {
+        status: { type: String, required: true },
+        note: { type: String, default: "" },
+        at: { type: Date, default: Date.now },
+      },
+    ],
+  },
+  { timestamps: true },
+);
+
+const CollectionRequest =
+  mongoose.models.CollectionRequest ||
+  mongoose.model("CollectionRequest", collectionRequestSchema);
+
+// ---------- notification model ----------
+const notificationSchema = new mongoose.Schema(
+  {
+    userId: { type: String, required: true, index: true },
+    title: { type: String, required: true },
+    message: { type: String, required: true },
+    requestId: { type: String, default: null },
+    isRead: { type: Boolean, default: false },
+  },
+  { timestamps: true },
+);
+
+const Notification =
+  mongoose.models.Notification ||
+  mongoose.model("Notification", notificationSchema);
+
+const notify = async (userId, title, message, requestId = null) => {
+  if (!userId) return;
+  await Notification.create({ userId, title, message, requestId });
+};
+
+const notifyAdmins = async (title, message, requestId = null) => {
+  const admins = await mongoose.connection.db
+    .collection("user")
+    .find({ role: "admin" })
+    .toArray();
+  for (const admin of admins) {
+    await notify(admin._id.toString(), title, message, requestId);
+  }
+};
+
+const requireCustomer = (req, res, next) => {
+  if (req.user.role !== "customer") {
+    return res.status(403).send({ message: "Customer access only" });
+  }
+  next();
+};
+
+// ---------- customer request routes ----------
+// create pickup request (customer)
+app.post(
+  "/api/customer/requests",
+  verifyToken,
+  requireCustomer,
+  async (req, res) => {
+    try {
+      const {
+        items,
+        pickupAddress,
+        areaId,
+        preferredDate,
+        preferredTimeSlot,
+        instructions,
+      } = req.body;
+
+      if (!items || items.length === 0) {
+        return res
+          .status(400)
+          .send({ message: "Select at least one waste category" });
+      }
+      if (!pickupAddress || !areaId || !preferredDate || !preferredTimeSlot) {
+        return res
+          .status(400)
+          .send({ message: "Address, area, date and time slot are required" });
+      }
+
+      const area = await ServiceArea.findOne({ _id: areaId, isActive: true });
+      if (!area) {
+        return res
+          .status(400)
+          .send({ message: "Selected service area is not available" });
+      }
+
+      const requestItems = [];
+      let estimatedFee = 0;
+
+      for (const item of items) {
+        const category = await Category.findOne({
+          _id: item.categoryId,
+          isActive: true,
+        });
+        if (!category) {
+          return res
+            .status(400)
+            .send({ message: "One selected category is not available" });
+        }
+        const estimatedKg = Number(item.estimatedKg);
+        if (!estimatedKg || estimatedKg <= 0) {
+          return res
+            .status(400)
+            .send({ message: `Enter estimated kg for ${category.name}` });
+        }
+        estimatedFee += estimatedKg * category.pricePerKg;
+        requestItems.push({
+          categoryId: category._id,
+          categoryName: category.name,
+          categoryImage: category.image,
+          pricePerKg: category.pricePerKg,
+          estimatedKg,
+          description: item.description || "",
+          image: item.image || "",
+        });
+      }
+
+      const requestNumber = `RR-${Date.now().toString().slice(-8)}`;
+
+      const request = await CollectionRequest.create({
+        requestNumber,
+        customerId: req.user.id,
+        customerName: req.user.name,
+        customerEmail: req.user.email,
+        customerPhone: req.user.phone || "",
+        items: requestItems,
+        pickupAddress,
+        areaId: area._id,
+        areaName: area.name,
+        preferredDate,
+        preferredTimeSlot,
+        instructions: instructions || "",
+        estimatedFee,
+        timeline: [{ status: "REQUESTED", note: "Pickup request submitted" }],
+      });
+
+      await notifyAdmins(
+        "New pickup request",
+        `${req.user.name} requested a pickup (${requestNumber}) in ${area.name}.`,
+        request._id.toString(),
+      );
+
+      res.status(201).send(request);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to create request" });
+    }
+  },
+);
+
+// get my requests (customer)
+app.get(
+  "/api/customer/requests",
+  verifyToken,
+  requireCustomer,
+  async (req, res) => {
+    try {
+      const { search = "", status = "", sort = "newest" } = req.query;
+      const query = { customerId: req.user.id };
+      if (status) query.status = status;
+      if (search) query.requestNumber = { $regex: search, $options: "i" };
+
+      const requests = await CollectionRequest.find(query).sort({
+        createdAt: sort === "oldest" ? 1 : -1,
+      });
+      res.send(requests);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to load requests" });
+    }
+  },
+);
+
+// get one request (customer, own only)
+app.get(
+  "/api/customer/requests/:id",
+  verifyToken,
+  requireCustomer,
+  async (req, res) => {
+    try {
+      const request = await CollectionRequest.findOne({
+        _id: req.params.id,
+        customerId: req.user.id,
+      });
+      if (!request)
+        return res.status(404).send({ message: "Request not found" });
+      res.send(request);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to load request" });
+    }
+  },
+);
+
+// cancel request (customer)
+app.patch(
+  "/api/customer/requests/:id/cancel",
+  verifyToken,
+  requireCustomer,
+  async (req, res) => {
+    try {
+      const request = await CollectionRequest.findOne({
+        _id: req.params.id,
+        customerId: req.user.id,
+      });
+      if (!request)
+        return res.status(404).send({ message: "Request not found" });
+
+      if (!["REQUESTED", "APPROVED", "SCHEDULED"].includes(request.status)) {
+        return res
+          .status(400)
+          .send({ message: "This request can no longer be cancelled" });
+      }
+
+      request.status = "CANCELLED";
+      request.timeline.push({
+        status: "CANCELLED",
+        note: "Cancelled by customer",
+      });
+      await request.save();
+
+      await notifyAdmins(
+        "Request cancelled",
+        `${request.customerName} cancelled request ${request.requestNumber}.`,
+        request._id.toString(),
+      );
+      if (request.operatorId) {
+        await notify(
+          request.operatorId,
+          "Request cancelled",
+          `Request ${request.requestNumber} was cancelled by the customer.`,
+          request._id.toString(),
+        );
+      }
+
+      res.send(request);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to cancel request" });
+    }
+  },
+);
+
+// get my notifications
+app.get("/api/notifications", verifyToken, async (req, res) => {
+  try {
+    const notifications = await Notification.find({ userId: req.user.id })
+      .sort({ createdAt: -1 })
+      .limit(30);
+    res.send(notifications);
+  } catch (error) {
+    res.status(500).send({ message: "Failed to load notifications" });
+  }
+});
+
+// mark notification as read
+app.patch("/api/notifications/:id/read", verifyToken, async (req, res) => {
+  try {
+    await Notification.updateOne(
+      { _id: req.params.id, userId: req.user.id },
+      { $set: { isRead: true } },
+    );
+    res.send({ message: "Marked as read" });
+  } catch (error) {
+    res.status(500).send({ message: "Failed to update notification" });
+  }
+});
 
 //  END OF ROUTES
 app.listen(port, () => {
