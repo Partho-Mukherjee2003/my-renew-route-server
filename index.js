@@ -377,6 +377,15 @@ app.delete(
   requireAdmin,
   async (req, res) => {
     try {
+      const used = await CollectionRequest.exists({
+        "items.categoryId": req.params.id,
+      });
+      if (used) {
+        return res.status(400).send({
+          message:
+            "This category is used in pickup requests. Deactivate it instead.",
+        });
+      }
       const category = await Category.findByIdAndDelete(req.params.id);
       if (!category) {
         return res.status(404).send({ message: "Category not found" });
@@ -464,12 +473,20 @@ app.patch(
 );
 
 // delete service area (admin)
+// delete service area (admin)
 app.delete(
   "/api/admin/areas/:id",
   verifyToken,
   requireAdmin,
   async (req, res) => {
     try {
+      const used = await CollectionRequest.exists({ areaId: req.params.id });
+      if (used) {
+        return res.status(400).send({
+          message:
+            "This area is used in pickup requests. Deactivate it instead.",
+        });
+      }
       const area = await ServiceArea.findByIdAndDelete(req.params.id);
       if (!area) {
         return res.status(404).send({ message: "Service area not found" });
@@ -604,6 +621,15 @@ app.delete(
         .findOne({ _id: operatorId, role: "operator" });
       if (!operator) {
         return res.status(404).send({ message: "Operator not found" });
+      }
+      const used = await CollectionRequest.exists({
+        operatorId: req.params.id,
+      });
+      if (used) {
+        return res.status(400).send({
+          message:
+            "This operator has collection records. Deactivate the account instead.",
+        });
       }
       await mongoose.connection.db
         .collection("session")
@@ -1758,6 +1784,15 @@ app.delete(
   requireAdmin,
   async (req, res) => {
     try {
+      const used = await CollectionRequest.exists({
+        recyclingCenterId: req.params.id,
+      });
+      if (used) {
+        return res.status(400).send({
+          message:
+            "This center is used in recycling records. Deactivate it instead.",
+        });
+      }
       const center = await RecyclingCenter.findByIdAndDelete(req.params.id);
       if (!center) return res.status(404).send({ message: "Center not found" });
       res.send({ message: "Recycling center deleted" });
