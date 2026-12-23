@@ -534,7 +534,7 @@ app.post(
 
       const signUpRes = await fetch(`${clientUrl}/api/auth/sign-up/email`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Origin: clientUrl },
         body: JSON.stringify({
           name: name.trim(),
           email: email.trim().toLowerCase(),
@@ -988,7 +988,8 @@ app.get(
   async (req, res) => {
     try {
       const request = await CollectionRequest.findById(req.params.id);
-      if (!request) return res.status(404).send({ message: "Request not found" });
+      if (!request)
+        return res.status(404).send({ message: "Request not found" });
       res.send(request);
     } catch (error) {
       res.status(500).send({ message: "Failed to load request" });
@@ -1009,7 +1010,8 @@ app.patch(
       }
 
       const request = await CollectionRequest.findById(req.params.id);
-      if (!request) return res.status(404).send({ message: "Request not found" });
+      if (!request)
+        return res.status(404).send({ message: "Request not found" });
 
       if (!["REQUESTED", "APPROVED", "SCHEDULED"].includes(request.status)) {
         return res
@@ -1021,9 +1023,12 @@ app.patch(
         _id: new mongoose.Types.ObjectId(operatorId),
         role: "operator",
       });
-      if (!operator) return res.status(404).send({ message: "Operator not found" });
+      if (!operator)
+        return res.status(404).send({ message: "Operator not found" });
       if (operator.isActive === false) {
-        return res.status(400).send({ message: "This operator is deactivated" });
+        return res
+          .status(400)
+          .send({ message: "This operator is deactivated" });
       }
 
       const isReassign =
@@ -1080,15 +1085,16 @@ app.patch(
     try {
       const { reason } = req.body;
       if (!reason || !reason.trim()) {
-        return res.status(400).send({ message: "Rejection reason is required" });
+        return res
+          .status(400)
+          .send({ message: "Rejection reason is required" });
       }
 
       const request = await CollectionRequest.findById(req.params.id);
-      if (!request) return res.status(404).send({ message: "Request not found" });
+      if (!request)
+        return res.status(404).send({ message: "Request not found" });
 
-      if (
-        !["REQUESTED", "APPROVED", "SCHEDULED"].includes(request.status)
-      ) {
+      if (!["REQUESTED", "APPROVED", "SCHEDULED"].includes(request.status)) {
         return res
           .status(400)
           .send({ message: "This request can no longer be rejected" });
@@ -1120,6 +1126,190 @@ app.patch(
       res.send(request);
     } catch (error) {
       res.status(500).send({ message: "Failed to reject request" });
+    }
+  },
+);
+
+// ---------- operator request routes ----------
+const requireOperator = (req, res, next) => {
+  if (req.user.role !== "operator") {
+    return res.status(403).send({ message: "Operator access only" });
+  }
+  next();
+};
+
+// get assigned requests (operator)
+app.get(
+  "/api/operator/requests",
+  verifyToken,
+  requireOperator,
+  async (req, res) => {
+    try {
+      const { search = "", status = "" } = req.query;
+      const query = { operatorId: req.user.id };
+      if (status) query.status = status;
+      if (search) {
+        query.$or = [
+          { requestNumber: { $regex: search, $options: "i" } },
+          { customerName: { $regex: search, $options: "i" } },
+        ];
+      }
+      const requests = await CollectionRequest.find(query).sort({
+        createdAt: -1,
+      });
+      res.send(requests);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to load requests" });
+    }
+  },
+);
+
+// get one assigned request (operator)
+app.get(
+  "/api/operator/requests/:id",
+  verifyToken,
+  requireOperator,
+  async (req, res) => {
+    try {
+      const request = await CollectionRequest.findOne({
+        _id: req.params.id,
+        operatorId: req.user.id,
+      });
+      if (!request)
+        return res.status(404).send({ message: "Request not found" });
+      res.send(request);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to load request" });
+    }
+  },
+);
+
+// confirm schedule (operator)
+app.patch(
+  "/api/operator/requests/:id/schedule",
+  verifyToken,
+  requireOperator,
+  async (req, res) => {
+    try {
+      const { scheduledDate, scheduledTimeSlot } = req.body;
+      if (!scheduledDate || !scheduledTimeSlot) {
+        return res
+          .status(400)
+          .send({ message: "Date and time slot are required" });
+      }
+
+      const request = await CollectionRequest.findOne({
+        _id: req.params.id,
+        operatorId: req.user.id,
+      });
+      if (!request)
+        return res.status(404).send({ message: "Request not found" });
+
+      if (!["APPROVED", "SCHEDULED"].includes(request.status)) {
+        return res
+          .status(400)
+          .send({ message: "This request cannot be scheduled now" });
+      }
+
+      request.scheduledDate = scheduledDate;
+      request.scheduledTimeSlot = scheduledTimeSlot;
+      request.status = "SCHEDULED";
+      request.timeline.push({
+        status: "SCHEDULED",
+        note: `Pickup scheduled for ${new Date(
+          scheduledDate,
+        ).toLocaleDateString()}, ${scheduledTimeSlot}`,
+      });
+      await request.save();
+
+      await notify(
+        request.customerId,
+        "Pickup scheduled",
+        `Your pickup ${request.requestNumber} is scheduled for ${new Date(
+          scheduledDate,
+        ).toLocaleDateString()}, ${scheduledTimeSlot}.`,
+        request._id.toString(),
+      );
+
+      res.send(request);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to schedule pickup" });
+    }
+  },
+);
+
+// record collection (operator)
+app.patch(
+  "/api/operator/requests/:id/collect",
+  verifyToken,
+  requireOperator,
+  async (req, res) => {
+    try {
+      const { items, collectionProofImage, operatorNotes } = req.body;
+      if (!items || items.length === 0) {
+        return res
+          .status(400)
+          .send({ message: "Enter actual weight for every category" });
+      }
+
+      const request = await CollectionRequest.findOne({
+        _id: req.params.id,
+        operatorId: req.user.id,
+      });
+      if (!request)
+        return res.status(404).send({ message: "Request not found" });
+
+      if (request.status !== "SCHEDULED") {
+        return res
+          .status(400)
+          .send({ message: "Schedule the pickup before collecting" });
+      }
+
+      let finalFee = 0;
+      for (const requestItem of request.items) {
+        const collected = items.find(
+          (item) => item.itemId === requestItem._id.toString(),
+        );
+        const actualKg = Number(collected?.actualKg);
+        if (!actualKg || actualKg <= 0) {
+          return res.status(400).send({
+            message: `Enter actual kg for ${requestItem.categoryName}`,
+          });
+        }
+        requestItem.actualKg = actualKg;
+        finalFee += actualKg * requestItem.pricePerKg;
+      }
+
+      request.finalFee = finalFee;
+      request.collectedAt = new Date();
+      request.collectionProofImage = collectionProofImage || "";
+      request.operatorNotes = operatorNotes || "";
+      request.status = "AWAITING_PAYMENT";
+      request.timeline.push({
+        status: "COLLECTED",
+        note: "Waste collected by operator",
+      });
+      request.timeline.push({
+        status: "AWAITING_PAYMENT",
+        note: `Final amount ৳${finalFee} is ready for payment`,
+      });
+      await request.save();
+
+      await notify(
+        request.customerId,
+        "Waste collected",
+        `Your waste for ${request.requestNumber} was collected. Please pay ৳${finalFee}.`,
+        request._id.toString(),
+      );
+      await notifyAdmins(
+        "Waste collected",
+        `Request ${request.requestNumber} was collected. Final amount ৳${finalFee}.`,
+        request._id.toString(),
+      );
+
+      res.send(request);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to record collection" });
     }
   },
 );
