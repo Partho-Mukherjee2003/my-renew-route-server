@@ -2206,7 +2206,86 @@ Rules:
   }
 });
 
+// ---------- review model ----------
+const reviewSchema = new mongoose.Schema(
+  {
+    userId: { type: String, required: true, index: true },
+    name: { type: String, required: true },
+    email: { type: String, required: true },
+    image: { type: String, default: "" },
+    area: { type: String, default: "" },
+    rating: { type: Number, required: true, min: 1, max: 5 },
+    message: { type: String, required: true, trim: true },
+  },
+  { timestamps: true },
+);
 
+const Review =
+  mongoose.models.Review || mongoose.model("Review", reviewSchema);
+
+app.get("/api/reviews", async (req, res) => {
+  try {
+    const reviews = await Review.find({ rating: { $gte: 4 } })
+      .sort({ createdAt: -1 })
+      .limit(20);
+    res.send(reviews);
+  } catch (error) {
+    res.status(500).send({ message: "Failed to load reviews" });
+  }
+});
+
+app.post("/api/reviews", verifyToken, requireCustomer, async (req, res) => {
+  try {
+    const { rating, message, area } = req.body;
+    const star = Number(rating);
+    if (!star || star < 1 || star > 5) {
+      return res.status(400).send({ message: "Select a star rating" });
+    }
+    if (!message || !message.trim()) {
+      return res.status(400).send({ message: "Write your review" });
+    }
+    const db = mongoose.connection.db;
+    const user = await db
+      .collection("user")
+      .findOne({ _id: new mongoose.Types.ObjectId(req.user.id) });
+    const review = await Review.create({
+      userId: req.user.id,
+      name: req.user.name,
+      email: req.user.email,
+      image: user?.image || "",
+      area: area || "",
+      rating: star,
+      message: message.trim(),
+    });
+    res.status(201).send(review);
+  } catch (error) {
+    res.status(500).send({ message: "Failed to save review" });
+  }
+});
+
+// seed sample reviews
+app.get("/api/seed/reviews", async (req, res) => {
+  try {
+    const samples = [
+      { name: "Rahim Uddin", email: "rahim@example.com", area: "Mirpur, Dhaka", rating: 5, message: "Pickup was on time. The operator weighed everything in front of me, no cheating. Got 180 taka for old newspapers and bottles." },
+      { name: "Fatema Akter", email: "fatema@example.com", area: "Uttara, Dhaka", rating: 5, message: "I used to throw plastic bottles in the dustbin. Now I keep them in a bag and book a pickup once a month. Very easy." },
+      { name: "Tanvir Hasan", email: "tanvir@example.com", area: "Dhanmondi, Dhaka", rating: 4, message: "Good service overall. Sometimes the pickup comes a bit late, but they always call before coming. Payment through bKash was smooth." },
+      { name: "Sharmin Sultana", email: "sharmin@example.com", area: "Badda, Dhaka", rating: 5, message: "Old batteries and chargers were lying in my drawer for years. Finally a safe way to hand them over. Thank you RenewRoute." },
+      { name: "Ariful Islam", email: "ariful@example.com", area: "Jatrabari, Dhaka", rating: 4, message: "Booked for metal scraps from our shop. Rate was fair and the final amount matched the weight exactly." },
+      { name: "Nusrat Jahan", email: "nusrat@example.com", area: "Khilgaon, Dhaka", rating: 5, message: "The website is simple, even my mother can book a pickup. Seeing how much was recycled made us happy." },
+    ];
+    for (const sample of samples) {
+      await Review.updateOne(
+        { email: sample.email, message: sample.message },
+        { $set: { userId: "seed", image: "", ...sample } },
+        { upsert: true },
+      );
+    }
+    res.send({ message: `${samples.length} sample reviews seeded` });
+  } catch (error) {
+    res.status(500).send({ message: "Seed failed", error: error.message });
+  }
+});
 
 //  END OF ROUTES
 app.listen(port, () => {
