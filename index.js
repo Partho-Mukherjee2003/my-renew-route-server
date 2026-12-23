@@ -87,6 +87,20 @@ const categorySchema = new mongoose.Schema(
 const Category =
   mongoose.models.Category || mongoose.model("Category", categorySchema);
 
+const serviceAreaSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, unique: true, trim: true },
+    city: { type: String, required: true, trim: true },
+    description: { type: String, default: "" },
+    isActive: { type: Boolean, default: true },
+  },
+  { timestamps: true },
+);
+
+const ServiceArea =
+  mongoose.models.ServiceArea ||
+  mongoose.model("ServiceArea", serviceAreaSchema);
+
 // ---------- seed data ----------
 const seedCategories = [
   {
@@ -150,6 +164,35 @@ const seedCategories = [
   },
 ];
 
+const seedAreas = [
+  {
+    name: "Mirpur",
+    city: "Dhaka",
+    description: "Mirpur 1 to 14 and nearby areas",
+  },
+  { name: "Uttara", city: "Dhaka", description: "All Uttara sectors" },
+  {
+    name: "Dhanmondi",
+    city: "Dhaka",
+    description: "Dhanmondi and Mohammadpur",
+  },
+  { name: "Banani", city: "Dhaka", description: "Banani and Gulshan" },
+  { name: "Motijheel", city: "Dhaka", description: "Motijheel and Kamalapur" },
+  { name: "Jatrabari", city: "Dhaka", description: "Jatrabari and Demra" },
+  {
+    name: "Badda",
+    city: "Dhaka",
+    description: "Badda, Rampura and Aftabnagar",
+  },
+  { name: "Khilgaon", city: "Dhaka", description: "Khilgaon and Mugda" },
+  { name: "Pallabi", city: "Dhaka", description: "Pallabi and Mirpur DOHS" },
+  {
+    name: "Cantonment",
+    city: "Dhaka",
+    description: "Dhaka Cantonment and Banani DOHS",
+  },
+];
+
 // ---------- routes ----------
 app.get("/", (req, res) => {
   res.send("RenewRoute server is running");
@@ -180,6 +223,34 @@ app.get("/api/categories", async (req, res) => {
     res.send(categories);
   } catch (error) {
     res.status(500).send({ message: "Failed to load categories" });
+  }
+});
+
+// seed service areas
+app.get("/api/seed/areas", async (req, res) => {
+  try {
+    for (const area of seedAreas) {
+      await ServiceArea.updateOne(
+        { name: area.name },
+        { $set: area },
+        { upsert: true },
+      );
+    }
+    res.send({ message: `${seedAreas.length} service areas seeded` });
+  } catch (error) {
+    res.status(500).send({ message: "Seed failed", error: error.message });
+  }
+});
+
+// get active service areas (public)
+app.get("/api/areas", async (req, res) => {
+  try {
+    const areas = await ServiceArea.find({ isActive: true }).sort({
+      createdAt: 1,
+    });
+    res.send(areas);
+  } catch (error) {
+    res.status(500).send({ message: "Failed to load service areas" });
   }
 });
 
@@ -313,6 +384,99 @@ app.delete(
       res.send({ message: "Category deleted" });
     } catch (error) {
       res.status(500).send({ message: "Failed to delete category" });
+    }
+  },
+);
+
+// ---------- admin service area routes ----------
+// get all service areas (admin)
+app.get("/api/admin/areas", verifyToken, requireAdmin, async (req, res) => {
+  try {
+    const areas = await ServiceArea.find().sort({ createdAt: 1 });
+    res.send(areas);
+  } catch (error) {
+    res.status(500).send({ message: "Failed to load service areas" });
+  }
+});
+
+// create service area (admin)
+app.post("/api/admin/areas", verifyToken, requireAdmin, async (req, res) => {
+  try {
+    const { name, city, description, isActive } = req.body;
+    if (!name || !city) {
+      return res.status(400).send({ message: "Name and city are required" });
+    }
+    const exists = await ServiceArea.findOne({ name: name.trim() });
+    if (exists) {
+      return res
+        .status(400)
+        .send({ message: "An area with this name already exists" });
+    }
+    const area = await ServiceArea.create({
+      name: name.trim(),
+      city: city.trim(),
+      description: description || "",
+      isActive: isActive !== false,
+    });
+    res.status(201).send(area);
+  } catch (error) {
+    res.status(500).send({ message: "Failed to create service area" });
+  }
+});
+
+// update service area (admin)
+app.patch(
+  "/api/admin/areas/:id",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const { name, city, description, isActive } = req.body;
+      if (name) {
+        const exists = await ServiceArea.findOne({
+          name: name.trim(),
+          _id: { $ne: req.params.id },
+        });
+        if (exists) {
+          return res
+            .status(400)
+            .send({ message: "An area with this name already exists" });
+        }
+      }
+      const area = await ServiceArea.findByIdAndUpdate(
+        req.params.id,
+        {
+          ...(name && { name: name.trim() }),
+          ...(city && { city: city.trim() }),
+          ...(description !== undefined && { description }),
+          ...(isActive !== undefined && { isActive }),
+        },
+        { new: true, runValidators: true },
+      );
+      if (!area) {
+        return res.status(404).send({ message: "Service area not found" });
+      }
+      res.send(area);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to update service area" });
+    }
+  },
+);
+
+// delete service area (admin)
+app.delete(
+  "/api/admin/areas/:id",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const area = await ServiceArea.findByIdAndDelete(req.params.id);
+      if (!area) {
+        return res.status(404).send({ message: "Service area not found" });
+      }
+      res.send({ message: "Service area deleted" });
+    } catch (error) {
+      res.status(500).send({ message: "Failed to delete service area" });
     }
   },
 );
