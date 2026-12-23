@@ -2424,6 +2424,10 @@ app.get(
 );
 
 //  END OF ROUTES
-app.listen(port, () => {
-  console.log(`RenewRoute server running on port ${port}`);
-});
+if (!process.env.VERCEL) {
+  app.listen(port, () => {
+    console.log(`RenewRoute server running on port ${port}`);
+  });
+}
+
+export default app;
