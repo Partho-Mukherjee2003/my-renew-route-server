@@ -2322,6 +2322,107 @@ app.get("/api/seed/reviews", async (req, res) => {
   }
 });
 
+// cancel request (admin)
+app.patch(
+  "/api/admin/requests/:id/cancel",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const request = await CollectionRequest.findById(req.params.id);
+      if (!request) {
+        return res.status(404).send({ message: "Request not found" });
+      }
+      if (!["REQUESTED", "APPROVED", "SCHEDULED"].includes(request.status)) {
+        return res.status(400).send({
+          message: "This request can no longer be cancelled",
+        });
+      }
+      request.status = "CANCELLED";
+      request.timeline.push({
+        status: "CANCELLED",
+        note: "Request cancelled by admin",
+        at: new Date(),
+      });
+      await request.save();
+      await notify(
+        request.customerId,
+        "Request cancelled",
+        `Your request ${request.requestNumber} was cancelled by admin.`,
+        request._id,
+      );
+      if (request.operatorId) {
+        await notify(
+          request.operatorId,
+          "Request cancelled",
+          `Request ${request.requestNumber} was cancelled by admin.`,
+          request._id,
+        );
+      }
+      res.send(request);
+    } catch (error) {
+      res.status(500).send({ message: "Failed to cancel request" });
+    }
+  },
+);
+
+// operator details with statistics (admin)
+app.get(
+  "/api/admin/operators/:id/details",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const operator = await mongoose.connection.db
+        .collection("user")
+        .findOne({
+          _id: new mongoose.Types.ObjectId(req.params.id),
+          role: "operator",
+        });
+      if (!operator) {
+        return res.status(404).send({ message: "Operator not found" });
+      }
+      const requests = await CollectionRequest.find({
+        operatorId: req.params.id,
+      }).sort({ createdAt: -1 });
+      const stats = {
+        totalAssigned: requests.length,
+        scheduled: requests.filter((r) => r.status === "SCHEDULED").length,
+        collected: requests.filter((r) =>
+          ["AWAITING_PAYMENT", "PAID", "COMPLETED"].includes(r.status),
+        ).length,
+        completed: requests.filter((r) => r.status === "COMPLETED").length,
+        totalCollectedKg: requests.reduce(
+          (total, r) =>
+            total +
+            r.items.reduce((sum, item) => sum + (item.actualKg || 0), 0),
+          0,
+        ),
+        totalRevenue: requests.reduce(
+          (total, r) =>
+            total + (r.paymentStatus === "PAID" ? r.finalFee || 0 : 0),
+          0,
+        ),
+      };
+      res.send({
+        operator: {
+          _id: operator._id.toString(),
+          name: operator.name,
+          email: operator.email,
+          phone: operator.phone || "",
+          image: operator.image || "",
+          isActive: operator.isActive !== false,
+          createdAt: operator.createdAt,
+        },
+        stats,
+        requests,
+      });
+    } catch (error) {
+      res.status(500).send({ message: "Failed to load operator details" });
+    }
+  },
+);
+
 //  END OF ROUTES
 app.listen(port, () => {
   console.log(`RenewRoute server running on port ${port}`);
