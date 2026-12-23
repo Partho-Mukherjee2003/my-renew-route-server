@@ -480,6 +480,140 @@ app.delete(
     }
   },
 );
+
+// ---------- admin operator routes ----------
+// get all operators (admin)
+app.get("/api/admin/operators", verifyToken, requireAdmin, async (req, res) => {
+  try {
+    const operators = await mongoose.connection.db
+      .collection("user")
+      .find({ role: "operator" })
+      .sort({ createdAt: 1 })
+      .toArray();
+    res.send(
+      operators.map((operator) => ({
+        _id: operator._id.toString(),
+        name: operator.name,
+        email: operator.email,
+        phone: operator.phone || "",
+        image: operator.image || "",
+        isActive: operator.isActive !== false,
+        createdAt: operator.createdAt,
+      })),
+    );
+  } catch (error) {
+    res.status(500).send({ message: "Failed to load operators" });
+  }
+});
+
+// create operator (admin)
+app.post("/api/admin/operators", verifyToken, requireAdmin, async (req, res) => {
+  try {
+    const { name, email, phone, password } = req.body;
+    if (!name || !email || !phone || !password) {
+      return res.status(400).send({ message: "All fields are required" });
+    }
+    if (password.length < 8) {
+      return res
+        .status(400)
+        .send({ message: "Password must be at least 8 characters" });
+    }
+
+    const exists = await mongoose.connection.db
+      .collection("user")
+      .findOne({ email: email.trim().toLowerCase() });
+    if (exists) {
+      return res
+        .status(400)
+        .send({ message: "An account with this email already exists" });
+    }
+
+    const signUpRes = await fetch(`${clientUrl}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: name.trim(),
+        email: email.trim().toLowerCase(),
+        password,
+        phone: phone.trim(),
+      }),
+    });
+    const signUpData = await signUpRes.json();
+    if (!signUpRes.ok) {
+      return res
+        .status(400)
+        .send({ message: signUpData.message || "Failed to create operator" });
+    }
+
+    await mongoose.connection.db.collection("user").updateOne(
+      { email: email.trim().toLowerCase() },
+      { $set: { role: "operator", phone: phone.trim(), isActive: true } },
+    );
+
+    res.status(201).send({ message: "Operator created successfully" });
+  } catch (error) {
+    res.status(500).send({ message: "Failed to create operator" });
+  }
+});
+
+// update operator (admin)
+app.patch(
+  "/api/admin/operators/:id",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const { name, phone, isActive } = req.body;
+      const result = await mongoose.connection.db.collection("user").updateOne(
+        { _id: new mongoose.Types.ObjectId(req.params.id), role: "operator" },
+        {
+          $set: {
+            ...(name && { name: name.trim() }),
+            ...(phone && { phone: phone.trim() }),
+            ...(isActive !== undefined && { isActive }),
+          },
+        },
+      );
+      if (result.matchedCount === 0) {
+        return res.status(404).send({ message: "Operator not found" });
+      }
+      res.send({ message: "Operator updated" });
+    } catch (error) {
+      res.status(500).send({ message: "Failed to update operator" });
+    }
+  },
+);
+
+// delete operator (admin)
+app.delete(
+  "/api/admin/operators/:id",
+  verifyToken,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const operatorId = new mongoose.Types.ObjectId(req.params.id);
+      const operator = await mongoose.connection.db
+        .collection("user")
+        .findOne({ _id: operatorId, role: "operator" });
+      if (!operator) {
+        return res.status(404).send({ message: "Operator not found" });
+      }
+      await mongoose.connection.db
+        .collection("session")
+        .deleteMany({ userId: operatorId });
+      await mongoose.connection.db
+        .collection("account")
+        .deleteMany({ userId: operatorId });
+      await mongoose.connection.db
+        .collection("user")
+        .deleteOne({ _id: operatorId });
+      res.send({ message: "Operator deleted" });
+    } catch (error) {
+      res.status(500).send({ message: "Failed to delete operator" });
+    }
+  },
+);
+
 //  END OF ROUTES
 app.listen(port, () => {
   console.log(`RenewRoute server running on port ${port}`);
