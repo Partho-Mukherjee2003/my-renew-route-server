@@ -19,11 +19,34 @@ app.use(
 );
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-// database connection
-mongoose
-  .connect(process.env.MONGODB_URI, { dbName: "RenewRoute" })
-  .then(() => console.log("MongoDB connected"))
-  .catch((error) => console.log("MongoDB connection error:", error.message));
+// database connection (auto-reconnect for serverless)
+let dbPromise = null;
+
+const connectDB = () => {
+  if (mongoose.connection.readyState === 1) return Promise.resolve();
+  if (!dbPromise) {
+    dbPromise = mongoose
+      .connect(process.env.MONGODB_URI, { dbName: "RenewRoute" })
+      .then(() => console.log("MongoDB connected"))
+      .catch((error) => {
+        dbPromise = null;
+        console.log("MongoDB connection error:", error.message);
+        throw error;
+      });
+  }
+  return dbPromise;
+};
+
+connectDB().catch(() => {});
+
+app.use(async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch {
+    res.status(500).send({ message: "Database connection failed" });
+  }
+});
 
 // ---------- auth middleware ----------
 const JWKS = createRemoteJWKSet(new URL(`${clientUrl}/api/auth/jwks`));
@@ -1343,7 +1366,11 @@ app.patch(
 // ---------- payment model ----------
 const paymentSchema = new mongoose.Schema(
   {
-    requestId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
+    requestId: {
+      type: mongoose.Schema.Types.ObjectId,
+      required: true,
+      index: true,
+    },
     requestNumber: { type: String, required: true },
     customerId: { type: String, required: true, index: true },
     customerName: { type: String, required: true },
@@ -1437,14 +1464,17 @@ app.post(
         _id: requestId,
         customerId: req.user.id,
       });
-      if (!request) return res.status(404).send({ message: "Request not found" });
+      if (!request)
+        return res.status(404).send({ message: "Request not found" });
       if (request.status !== "AWAITING_PAYMENT" || !request.finalFee) {
         return res
           .status(400)
           .send({ message: "This request is not waiting for payment" });
       }
       if (request.paymentStatus === "PAID") {
-        return res.status(400).send({ message: "This request is already paid" });
+        return res
+          .status(400)
+          .send({ message: "This request is already paid" });
       }
 
       const transactionId = `RR${Date.now()}`;
@@ -1512,13 +1542,13 @@ app.post("/api/payments/sslcommerz/success", async (req, res) => {
   try {
     const { tran_id, val_id } = req.body;
     const payment = await Payment.findOne({ transactionId: tran_id });
-    if (!payment) return res.redirect(`${clientUrl}/dashboard/payments?result=failed`);
+    if (!payment)
+      return res.redirect(`${clientUrl}/dashboard/payments?result=failed`);
 
     if (payment.status !== "PAID" && val_id) {
       const validation = await validateSslPayment(val_id);
       const validStatus = ["VALID", "VALIDATED"].includes(validation.status);
-      const validAmount =
-        Number(validation.amount) === Number(payment.amount);
+      const validAmount = Number(validation.amount) === Number(payment.amount);
       const validTran = validation.tran_id === payment.transactionId;
 
       if (validStatus && validAmount && validTran) {
@@ -1629,17 +1659,13 @@ app.get(
       const totalWasteCollected = requests.reduce(
         (total, request) =>
           total +
-          request.items.reduce(
-            (sum, item) => sum + (item.actualKg || 0),
-            0,
-          ),
+          request.items.reduce((sum, item) => sum + (item.actualKg || 0), 0),
         0,
       );
 
       const statusCounts = {};
       for (const request of requests) {
-        statusCounts[request.status] =
-          (statusCounts[request.status] || 0) + 1;
+        statusCounts[request.status] = (statusCounts[request.status] || 0) + 1;
       }
 
       res.send({
@@ -1679,10 +1705,26 @@ const RecyclingCenter =
   mongoose.model("RecyclingCenter", recyclingCenterSchema);
 
 const seedRecyclingCenters = [
-  { name: "Mirpur Recycling Hub", address: "Mirpur 10, Dhaka", areaName: "Mirpur" },
-  { name: "Uttara Green Center", address: "Sector 7, Uttara, Dhaka", areaName: "Uttara" },
-  { name: "Dhanmondi Eco Plant", address: "Road 27, Dhanmondi, Dhaka", areaName: "Dhanmondi" },
-  { name: "Jatrabari Recycling Yard", address: "Jatrabari, Dhaka", areaName: "Jatrabari" },
+  {
+    name: "Mirpur Recycling Hub",
+    address: "Mirpur 10, Dhaka",
+    areaName: "Mirpur",
+  },
+  {
+    name: "Uttara Green Center",
+    address: "Sector 7, Uttara, Dhaka",
+    areaName: "Uttara",
+  },
+  {
+    name: "Dhanmondi Eco Plant",
+    address: "Road 27, Dhanmondi, Dhaka",
+    areaName: "Dhanmondi",
+  },
+  {
+    name: "Jatrabari Recycling Yard",
+    address: "Jatrabari, Dhaka",
+    areaName: "Jatrabari",
+  },
   { name: "Badda Resource Center", address: "Badda, Dhaka", areaName: "Badda" },
 ];
 
@@ -1695,7 +1737,9 @@ app.get("/api/seed/recycling-centers", async (req, res) => {
         { upsert: true },
       );
     }
-    res.send({ message: `${seedRecyclingCenters.length} recycling centers seeded` });
+    res.send({
+      message: `${seedRecyclingCenters.length} recycling centers seeded`,
+    });
   } catch (error) {
     res.status(500).send({ message: "Seed failed", error: error.message });
   }
@@ -1839,7 +1883,8 @@ app.patch(
         _id: req.params.id,
         operatorId: req.user.id,
       });
-      if (!request) return res.status(404).send({ message: "Request not found" });
+      if (!request)
+        return res.status(404).send({ message: "Request not found" });
       if (request.status !== "PAID") {
         return res
           .status(400)
@@ -1916,7 +1961,6 @@ app.patch(
     }
   },
 );
-
 
 // admin dashboard stats with aggregation
 app.get("/api/admin/stats", verifyToken, requireAdmin, async (req, res) => {
@@ -2026,10 +2070,8 @@ app.get("/api/admin/stats", verifyToken, requireAdmin, async (req, res) => {
       totalCustomers: users.filter((u) => u.role === "customer").length,
       totalOperators: users.filter((u) => u.role === "operator").length,
       totalRequests: requests.length,
-      pendingRequests: requests.filter((r) => r.status === "REQUESTED")
-        .length,
-      scheduledPickups: requests.filter((r) => r.status === "SCHEDULED")
-        .length,
+      pendingRequests: requests.filter((r) => r.status === "REQUESTED").length,
+      scheduledPickups: requests.filter((r) => r.status === "SCHEDULED").length,
       completedRequests: requests.filter((r) => r.status === "COMPLETED")
         .length,
       totalWasteCollected,
@@ -2092,7 +2134,6 @@ app.get(
     }
   },
 );
-
 
 // profile routes (all roles)
 app.get("/api/profile", verifyToken, async (req, res) => {
@@ -2255,8 +2296,7 @@ const reviewSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
-const Review =
-  mongoose.models.Review || mongoose.model("Review", reviewSchema);
+const Review = mongoose.models.Review || mongoose.model("Review", reviewSchema);
 
 app.get("/api/reviews", async (req, res) => {
   try {
@@ -2302,12 +2342,54 @@ app.post("/api/reviews", verifyToken, requireCustomer, async (req, res) => {
 app.get("/api/seed/reviews", async (req, res) => {
   try {
     const samples = [
-      { name: "Rahim Uddin", email: "rahim@example.com", area: "Mirpur, Dhaka", rating: 5, message: "Pickup was on time. The operator weighed everything in front of me, no cheating. Got 180 taka for old newspapers and bottles." },
-      { name: "Fatema Akter", email: "fatema@example.com", area: "Uttara, Dhaka", rating: 5, message: "I used to throw plastic bottles in the dustbin. Now I keep them in a bag and book a pickup once a month. Very easy." },
-      { name: "Tanvir Hasan", email: "tanvir@example.com", area: "Dhanmondi, Dhaka", rating: 4, message: "Good service overall. Sometimes the pickup comes a bit late, but they always call before coming. Payment through bKash was smooth." },
-      { name: "Sharmin Sultana", email: "sharmin@example.com", area: "Badda, Dhaka", rating: 5, message: "Old batteries and chargers were lying in my drawer for years. Finally a safe way to hand them over. Thank you RenewRoute." },
-      { name: "Ariful Islam", email: "ariful@example.com", area: "Jatrabari, Dhaka", rating: 4, message: "Booked for metal scraps from our shop. Rate was fair and the final amount matched the weight exactly." },
-      { name: "Nusrat Jahan", email: "nusrat@example.com", area: "Khilgaon, Dhaka", rating: 5, message: "The website is simple, even my mother can book a pickup. Seeing how much was recycled made us happy." },
+      {
+        name: "Rahim Uddin",
+        email: "rahim@example.com",
+        area: "Mirpur, Dhaka",
+        rating: 5,
+        message:
+          "Pickup was on time. The operator weighed everything in front of me, no cheating. Got 180 taka for old newspapers and bottles.",
+      },
+      {
+        name: "Fatema Akter",
+        email: "fatema@example.com",
+        area: "Uttara, Dhaka",
+        rating: 5,
+        message:
+          "I used to throw plastic bottles in the dustbin. Now I keep them in a bag and book a pickup once a month. Very easy.",
+      },
+      {
+        name: "Tanvir Hasan",
+        email: "tanvir@example.com",
+        area: "Dhanmondi, Dhaka",
+        rating: 4,
+        message:
+          "Good service overall. Sometimes the pickup comes a bit late, but they always call before coming. Payment through bKash was smooth.",
+      },
+      {
+        name: "Sharmin Sultana",
+        email: "sharmin@example.com",
+        area: "Badda, Dhaka",
+        rating: 5,
+        message:
+          "Old batteries and chargers were lying in my drawer for years. Finally a safe way to hand them over. Thank you RenewRoute.",
+      },
+      {
+        name: "Ariful Islam",
+        email: "ariful@example.com",
+        area: "Jatrabari, Dhaka",
+        rating: 4,
+        message:
+          "Booked for metal scraps from our shop. Rate was fair and the final amount matched the weight exactly.",
+      },
+      {
+        name: "Nusrat Jahan",
+        email: "nusrat@example.com",
+        area: "Khilgaon, Dhaka",
+        rating: 5,
+        message:
+          "The website is simple, even my mother can book a pickup. Seeing how much was recycled made us happy.",
+      },
     ];
     for (const sample of samples) {
       await Review.updateOne(
@@ -2373,12 +2455,10 @@ app.get(
   requireAdmin,
   async (req, res) => {
     try {
-      const operator = await mongoose.connection.db
-        .collection("user")
-        .findOne({
-          _id: new mongoose.Types.ObjectId(req.params.id),
-          role: "operator",
-        });
+      const operator = await mongoose.connection.db.collection("user").findOne({
+        _id: new mongoose.Types.ObjectId(req.params.id),
+        role: "operator",
+      });
       if (!operator) {
         return res.status(404).send({ message: "Operator not found" });
       }
